@@ -31,6 +31,13 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 .row{display:flex;flex-wrap:wrap;gap:8px}
 #hint{position:absolute;top:8px;left:10px;right:10px;font-size:13px;color:var(--ink);background:var(--glass);padding:6px 10px;border-radius:8px;display:none}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+/* mini: smalle statusbalk op de hoofdpagina, zonder camerabeeld */
+body.mini #app{background:rgba(15,32,39,.35)}
+body.mini video,body.mini canvas{visibility:hidden!important}
+body.mini #bar{top:0;background:none;padding:0 10px}
+body.mini #start{inset:auto;right:56px;top:50%;transform:translateY(-50%);height:38px;margin:0;font-size:14px}
+body.mini #gear{display:flex;align-items:center;justify-content:center;text-decoration:none}
+a#gear{font:inherit;min-height:40px;min-width:40px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:var(--glass);color:var(--ink);display:flex;align-items:center;justify-content:center;text-decoration:none}
 </style>
 </head>
 <body>
@@ -74,6 +81,15 @@ const store = {
 };
 const today = () => { const d = new Date(); return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(); };
 
+const MINI = /mini/.test(location.search);
+if (MINI){
+  document.body.classList.add('mini');
+  // tandwiel wordt een link naar de grote Balou-pagina in het dashboard
+  const a = document.createElement('a');
+  a.id = 'gear'; a.href = '/keuken-ipad/balou'; a.target = '_top'; a.textContent = '⚙︎'; a.setAttribute('aria-label', 'Balou-wacht instellen');
+  $('gear').replaceWith(a);
+  $('start').textContent = '🐈 Start';
+}
 const cfg = {
   thr: store.get('thr', 55), snd: store.get('snd', false), show: store.get('show', true),
   facing: store.get('facing', 'user'), zone: store.get('zone', null), auto: store.get('auto', false)
@@ -93,7 +109,7 @@ function applyShow(){ vid.style.visibility = cv.style.visibility = cfg.show ? 'v
 $('thr').addEventListener('input', e => { cfg.thr = +e.target.value; $('thrVal').textContent = cfg.thr + '%'; store.set('thr', cfg.thr); });
 $('snd').addEventListener('change', e => { cfg.snd = e.target.checked; store.set('snd', cfg.snd); });
 $('show').addEventListener('change', e => { cfg.show = e.target.checked; store.set('show', cfg.show); applyShow(); });
-$('gear').addEventListener('click', () => $('panel').classList.toggle('open'));
+if (!MINI) $('gear').addEventListener('click', () => $('panel').classList.toggle('open'));
 $('close').addEventListener('click', () => $('panel').classList.remove('open'));
 $('stopBtn').addEventListener('click', () => { stop(); cfg.auto = false; store.set('auto', false); $('panel').classList.remove('open'); });
 
@@ -141,7 +157,7 @@ async function loop(){
   try{
     if (document.visibilityState === 'visible'){
       lastDets = await model.detect(vid, 6, 0.3);
-      evaluate(lastDets); if (cfg.show) draw();
+      evaluate(lastDets); if (cfg.show && !MINI) draw();
     }
   }catch(e){}
   timer = setTimeout(loop, Math.max(0, INTERVAL - (performance.now() - t0)));
