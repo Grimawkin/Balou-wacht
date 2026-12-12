@@ -61,6 +61,8 @@ a#gear{font:inherit;min-height:40px;min-width:40px;border-radius:10px;border:1px
       <input type="range" id="thr" min="30" max="90" step="5">
     </label>
     <label class="chk"><input type="checkbox" id="snd"> Ook sissen uit de iPad zelf</label>
+    <label class="chk"><input type="checkbox" id="rot"> Beeld 180° draaien (spiegelclip)</label>
+    <label class="chk"><input type="checkbox" id="mir"> Beeld spiegelen (links ↔ rechts)</label>
     <label class="chk"><input type="checkbox" id="show"> Camerabeeld tonen (uit = zuiniger, kaart toont alleen status)</label>
     <div class="row"><button id="close" class="main">Klaar</button><button id="stopBtn">Wacht stoppen</button></div>
   </div>
@@ -92,8 +94,29 @@ if (MINI){
 }
 const cfg = {
   thr: store.get('thr', 55), snd: store.get('snd', false), show: store.get('show', true),
-  facing: store.get('facing', 'user'), zone: store.get('zone', null), auto: store.get('auto', false)
+  facing: store.get('facing', 'user'), zone: store.get('zone', null), auto: store.get('auto', false),
+  rot: store.get('rot', false), mir: store.get('mir', false)
 };
+// Bronbeeld voor de herkenning: het camerabeeld, gedraaid/gespiegeld zoals ingesteld
+const src = document.createElement('canvas'), sctx = src.getContext('2d');
+function frame(){
+  src.width = vid.videoWidth; src.height = vid.videoHeight;
+  sctx.setTransform(1, 0, 0, 1, 0, 0);
+  let sx = 1, sy = 1;
+  if (cfg.rot){ sx = -sx; sy = -sy; }
+  if (cfg.mir) sx = -sx;
+  sctx.translate(sx < 0 ? src.width : 0, sy < 0 ? src.height : 0);
+  sctx.scale(sx, sy);
+  sctx.drawImage(vid, 0, 0);
+  return src;
+}
+function applyTransform(){
+  const t = (cfg.rot ? 'rotate(180deg) ' : '') + (cfg.mir ? 'scaleX(-1)' : '');
+  vid.style.transform = t || 'none';
+}
+$('rot').checked = cfg.rot; $('mir').checked = cfg.mir; applyTransform();
+$('rot').addEventListener('change', e => { cfg.rot = e.target.checked; store.set('rot', cfg.rot); applyTransform(); });
+$('mir').addEventListener('change', e => { cfg.mir = e.target.checked; store.set('mir', cfg.mir); applyTransform(); });
 let model = null, stream = null, running = false, timer = null, hits = 0, lastAlarm = 0;
 let lastDets = [], zoneMode = false, drawing = false, dragStart = null, audio = null;
 
@@ -156,7 +179,7 @@ async function loop(){
   const t0 = performance.now();
   try{
     if (document.visibilityState === 'visible'){
-      lastDets = await model.detect(vid, 6, 0.3);
+      lastDets = await model.detect((cfg.rot || cfg.mir) ? frame() : vid, 6, 0.3);
       evaluate(lastDets); if (cfg.show && !MINI) draw();
     }
   }catch(e){}
