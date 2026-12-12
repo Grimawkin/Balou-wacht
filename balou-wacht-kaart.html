@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Balou-wacht kaart</title>
+<style>
+:root{--ink:#f3efe8;--mut:#b9c3c9;--acc:#ff6b2c;--ok:#3fb68b;--glass:rgba(15,32,39,.55)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:transparent;color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;overflow:hidden}
+#app{position:relative;height:100%;border-radius:12px;overflow:hidden;background:#0b1418}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+canvas{touch-action:none}
+#bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:8px 10px;background:linear-gradient(transparent,rgba(0,0,0,.75))}
+#status{flex:1;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#status.ok{color:var(--ok)}
+#status.alarm{color:var(--acc);animation:pulse .5s ease-in-out 6}
+@keyframes pulse{50%{opacity:.3}}
+#count{color:var(--mut);white-space:nowrap}
+#count b{color:var(--ink)}
+button{font:inherit;font-size:15px;min-height:40px;min-width:40px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:var(--glass);color:var(--ink);cursor:pointer;padding:0 12px}
+button.main{background:var(--acc);border-color:var(--acc);color:#141414;font-weight:700}
+button:focus-visible{outline:3px solid var(--acc)}
+#start{position:absolute;inset:0;margin:auto;width:max-content;height:48px}
+#panel{position:absolute;inset:0;background:rgba(11,20,24,.94);padding:12px;display:none;flex-direction:column;gap:10px;overflow:auto}
+#panel.open{display:flex}
+label{display:flex;flex-direction:column;gap:4px;color:var(--mut);font-size:14px}
+label.chk{flex-direction:row;align-items:center;gap:8px;color:var(--ink)}
+input[type=range]{width:100%;accent-color:var(--acc)}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+#hint{position:absolute;top:8px;left:10px;right:10px;font-size:13px;color:var(--ink);background:var(--glass);padding:6px 10px;border-radius:8px;display:none}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+  <video id="vid" playsinline muted autoplay></video>
+  <canvas id="cv"></canvas>
+  <div id="hint"></div>
+  <button id="start" class="main">🐈 Start Balou-wacht</button>
+  <div id="bar">
+    <span id="status">Uit</span>
+    <span id="count">vandaag <b id="n">0</b>×</span>
+    <button id="gear" aria-label="Instellingen">⚙︎</button>
+  </div>
+  <div id="panel">
+    <div class="row">
+      <button id="zoneBtn">Aanrecht-zone tekenen</button>
+      <button id="zoneClr">Zone wissen</button>
+      <button id="flip">Andere camera</button>
+    </div>
+    <label>Hoe zeker moet hij zijn? <span id="thrVal"></span>
+      <input type="range" id="thr" min="30" max="90" step="5">
+    </label>
+    <label class="chk"><input type="checkbox" id="snd"> Ook sissen uit de iPad zelf</label>
+    <label class="chk"><input type="checkbox" id="show"> Camerabeeld tonen (uit = zuiniger, kaart toont alleen status)</label>
+    <div class="row"><button id="close" class="main">Klaar</button><button id="stopBtn">Wacht stoppen</button></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const vid = $('vid'), cv = $('cv'), ctx = cv.getContext('2d');
+const HOOK = '/api/webhook/balou_aanrecht'; // zelfde adres als HA, dus geen instellingen nodig
+const INTERVAL = 1000, NEED_HITS = 2, COOLDOWN = 30000;
+
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem('bwk-'+k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem('bwk-'+k, JSON.stringify(v)); }catch(e){} }
+};
+const today = () => { const d = new Date(); return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(); };
+
+const cfg = {
+  thr: store.get('thr', 55), snd: store.get('snd', false), show: store.get('show', true),
+  facing: store.get('facing', 'user'), zone: store.get('zone', null), auto: store.get('auto', false)
+};
+let model = null, stream = null, running = false, timer = null, hits = 0, lastAlarm = 0;
+let lastDets = [], zoneMode = false, drawing = false, dragStart = null, audio = null;
+
+$('thr').value = cfg.thr; $('thrVal').textContent = cfg.thr + '%';
+$('snd').checked = cfg.snd; $('show').checked = cfg.show;
+$('n').textContent = store.get('count-' + today(), 0);
+applyShow();
+
+function setStatus(t, c){ const s = $('status'); s.textContent = t; s.className = c || ''; }
+function hint(t){ const h = $('hint'); h.textContent = t || ''; h.style.display = t ? 'block' : 'none'; }
+function applyShow(){ vid.style.visibility = cv.style.visibility = cfg.show ? 'visible' : 'hidden'; }
+
+$('thr').addEventListener('input', e => { cfg.thr = +e.target.value; $('thrVal').textContent = cfg.thr + '%'; store.set('thr', cfg.thr); });
+$('snd').addEventListener('change', e => { cfg.snd = e.target.checked; store.set('snd', cfg.snd); });
+$('show').addEventListener('change', e => { cfg.show = e.target.checked; store.set('show', cfg.show); applyShow(); });
+$('gear').addEventListener('click', () => $('panel').classList.toggle('open'));
+$('close').addEventListener('click', () => $('panel').classList.remove('open'));
+$('stopBtn').addEventListener('click', () => { stop(); cfg.auto = false; store.set('auto', false); $('panel').classList.remove('open'); });
+
+async function startCam(){
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: cfg.facing, width: { ideal: 640 }, height: { ideal: 480 } } });
+  vid.srcObject = stream; await vid.play();
+  await new Promise(r => vid.videoWidth ? r() : vid.onloadedmetadata = r);
+  cv.width = vid.videoWidth; cv.height = vid.videoHeight;
+}
+
+async function start(){
+  try{
+    try{ if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); }catch(e){}
+    $('start').style.display = 'none';
+    setStatus('Camera starten…');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('camera niet beschikbaar (https nodig)');
+    await startCam();
+    if (!model){ setStatus('Kattenbrein laden…'); model = await cocoSsd.load({ base: 'mobilenet_v2' }); }
+    running = true; cfg.auto = true; store.set('auto', true);
+    setStatus('Ik let op', 'ok');
+    loop();
+  }catch(err){
+    $('start').style.display = 'block';
+    setStatus(err.name === 'NotAllowedError' ? 'Geen camera-toestemming' : 'Fout: ' + err.message);
+  }
+}
+function stop(){
+  running = false; clearTimeout(timer);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; ctx.clearRect(0, 0, cv.width, cv.height);
+  $('start').style.display = 'block'; setStatus('Uit');
+}
+$('start').addEventListener('click', start);
+$('flip').addEventListener('click', async () => {
+  cfg.facing = cfg.facing === 'user' ? 'environment' : 'user'; store.set('facing', cfg.facing);
+  if (stream){ try{ await startCam(); }catch(e){ setStatus('Fout: ' + e.message); } }
+});
+// Was hij de vorige keer aan? Dan probeert hij zelf te starten (lukt als camera al toegestaan is).
+if (cfg.auto) start();
+
+async function loop(){
+  if (!running) return;
+  const t0 = performance.now();
+  try{
+    if (document.visibilityState === 'visible'){
+      lastDets = await model.detect(vid, 6, 0.3);
+      evaluate(lastDets); if (cfg.show) draw();
+    }
+  }catch(e){}
+  timer = setTimeout(loop, Math.max(0, INTERVAL - (performance.now() - t0)));
+}
+
+function inZone(b){
+  if (!cfg.zone) return true;
+  const W = cv.width, H = cv.height, z = cfg.zone, [x, y, w, h] = b;
+  const ix = Math.max(0, Math.min(x+w, (z.x+z.w)*W) - Math.max(x, z.x*W));
+  const iy = Math.max(0, Math.min(y+h, (z.y+z.h)*H) - Math.max(y, z.y*H));
+  return (ix*iy) / (w*h) >= 0.25;
+}
+function evaluate(dets){
+  const cat = dets.find(d => d.class === 'cat' && d.score*100 >= cfg.thr && inZone(d.bbox));
+  if (cat){
+    hits++;
+    if (hits >= NEED_HITS && Date.now() - lastAlarm > COOLDOWN){ lastAlarm = Date.now(); alarm(cat); }
+  } else {
+    hits = 0;
+    if (Date.now() - lastAlarm > 5000) setStatus('Ik let op', 'ok');
+  }
+}
+function alarm(cat){
+  const n = store.get('count-' + today(), 0) + 1;
+  store.set('count-' + today(), n); $('n').textContent = n;
+  setStatus('Balou, ERAF!', 'alarm');
+  if (cfg.snd) hiss();
+  fetch(HOOK, { method: 'POST', body: new URLSearchParams({ score: Math.round(cat.score*100), count: n }) }).catch(() => {});
+}
+function hiss(){
+  if (!audio) return;
+  const len = audio.sampleRate * 0.9, buf = audio.createBuffer(1, len, audio.sampleRate), ch = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) ch[i] = Math.random()*2 - 1;
+  const src = audio.createBufferSource(); src.buffer = buf;
+  const f = audio.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 4500; f.Q.value = 0.8;
+  const g = audio.createGain(), t = audio.currentTime;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t+0.05); g.gain.linearRampToValueAtTime(0, t+0.9);
+  src.connect(f).connect(g).connect(audio.destination); src.start();
+}
+
+// object-fit: cover → omrekenen tussen scherm en beeld
+function geom(){
+  const r = cv.getBoundingClientRect(), s = Math.max(r.width / cv.width, r.height / cv.height);
+  return { r, s, ox: (r.width - cv.width*s)/2, oy: (r.height - cv.height*s)/2 };
+}
+function draw(){
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const lw = Math.max(2, cv.width/160);
+  if (cfg.zone){
+    const z = cfg.zone; ctx.setLineDash([lw*4, lw*3]); ctx.lineWidth = lw; ctx.strokeStyle = '#ff6b2c';
+    ctx.strokeRect(z.x*cv.width, z.y*cv.height, z.w*cv.width, z.h*cv.height); ctx.setLineDash([]);
+  }
+  ctx.font = 'bold ' + Math.round(cv.width/22) + 'px -apple-system,system-ui,sans-serif';
+  for (const d of lastDets){
+    if (d.class !== 'cat') continue;
+    const [x, y, w, h] = d.bbox;
+    ctx.lineWidth = lw*1.5; ctx.strokeStyle = '#ff6b2c'; ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = '#ff6b2c'; ctx.fillText('kat ' + Math.round(d.score*100) + '%', x + 6, Math.max(cv.width/22, y - 6));
+  }
+}
+
+$('zoneBtn').addEventListener('click', () => {
+  if (!stream){ hint('Start eerst de wacht.'); setTimeout(() => hint(''), 2500); return; }
+  $('panel').classList.remove('open'); cfg.show = true; applyShow();
+  zoneMode = true; hint('Sleep met je vinger een kader over het aanrecht');
+});
+$('zoneClr').addEventListener('click', () => { cfg.zone = null; store.set('zone', null); draw(); });
+function pt(e){
+  const g = geom();
+  const x = (e.clientX - g.r.left - g.ox) / (cv.width*g.s), y = (e.clientY - g.r.top - g.oy) / (cv.height*g.s);
+  return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+}
+cv.addEventListener('pointerdown', e => { if (!zoneMode) return; drawing = true; dragStart = pt(e); cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (!drawing) return; const p = pt(e);
+  cfg.zone = { x: Math.min(p.x, dragStart.x), y: Math.min(p.y, dragStart.y), w: Math.abs(p.x - dragStart.x), h: Math.abs(p.y - dragStart.y) };
+  draw();
+});
+cv.addEventListener('pointerup', () => {
+  if (!drawing) return; drawing = false; zoneMode = false; hint('');
+  if (cfg.zone && (cfg.zone.w < 0.05 || cfg.zone.h < 0.05)) cfg.zone = null;
+  store.set('zone', cfg.zone); cfg.show = store.get('show', true); applyShow(); draw();
+});
+}
+</script>
+</body>
+</html>
