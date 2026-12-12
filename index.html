@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#141414">
+<title>Balou-wacht</title>
+<style>
+:root{--bg:#141414;--card:#1f1f1f;--ink:#f3efe8;--mut:#9a948a;--acc:#ff6b2c;--ok:#3fb68b;--line:#333}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:16px}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.05;margin:0}
+button,select,input{font:inherit;font-size:16px}
+button{min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button.main{background:var(--acc);border-color:var(--acc);color:#141414;font-weight:700}
+button.on{outline:2px solid var(--acc)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between;margin-bottom:14px}
+#status{font-size:20px;font-weight:700;padding:8px 14px;border-radius:10px;background:var(--card)}
+#status.alarm{background:var(--acc);color:#141414;animation:pulse .6s ease-in-out 4}
+#status.ok{color:var(--ok)}
+@keyframes pulse{50%{transform:scale(1.06)}}
+#teller{color:var(--mut)}
+#teller b{color:var(--ink);font-size:28px}
+</style>
+<header>
+  <div>
+    <h1>Balou-wacht</h1>
+    <div id="teller">Vandaag betrapt: <b id="count">0</b>×</div>
+  </div>
+  <div id="status">Nog niet gestart</div>
+</header>
+
+<style>
+.wrap{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px}
+@media(max-width:820px){.wrap{grid-template-columns:minmax(0,1fr)}}
+#stage{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:4/3;display:grid;place-items:center}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#stage canvas{touch-action:none}
+#hint{color:var(--mut);padding:20px;text-align:center;position:relative}
+#seen{color:var(--mut);font-size:14px;margin-top:8px;min-height:22px}
+</style>
+<div class="wrap">
+<section>
+  <div id="stage">
+    <div id="hint">Druk op <b>Start</b> en geef Safari toestemming voor de camera.</div>
+    <video id="vid" playsinline muted autoplay></video>
+    <canvas id="cv"></canvas>
+  </div>
+  <div id="seen"></div>
+</section>
+
+<style>
+aside{display:flex;flex-direction:column;gap:14px}
+.box{background:var(--card);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+label{font-size:14px;color:var(--mut);display:flex;flex-direction:column;gap:4px}
+label.chk{flex-direction:row;align-items:center;gap:8px;color:var(--ink)}
+input[type=url],select{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px;width:100%}
+input[type=range]{width:100%;accent-color:var(--acc)}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+h2{font-size:17px;margin:0}
+#shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#shots figure{margin:0}
+#shots img{width:100%;border-radius:8px;display:block}
+#shots figcaption{font-size:13px;color:var(--mut)}
+small{color:var(--mut);font-size:13px}
+</style>
+<aside>
+  <div class="box">
+    <div class="row">
+      <button id="start" class="main">Start</button>
+      <button id="flip">Andere camera</button>
+    </div>
+    <div class="row">
+      <button id="zoneBtn">Aanrecht-zone tekenen</button>
+      <button id="zoneClr">Zone wissen</button>
+    </div>
+    <small id="zoneInfo">Geen zone: het hele beeld telt.</small>
+  </div>
+
+  <div class="box">
+    <h2>Instellingen</h2>
+    <label>Hoe zeker moet hij zijn? <span id="thrVal"></span>
+      <input type="range" id="thr" min="30" max="90" step="5">
+    </label>
+    <label class="chk"><input type="checkbox" id="snd"> Sisgeluid op de iPad zelf</label>
+    <label>Home Assistant webhook-URL (optioneel)
+      <input type="url" id="hook" placeholder="https://….ui.nabu.casa/api/webhook/balou_aanrecht">
+    </label>
+    <div class="row"><button id="testHook">Test webhook</button></div>
+    <small id="hookInfo"></small>
+  </div>
+
+  <div class="box">
+    <h2>Laatste betrappingen</h2>
+    <div id="shots"><small>Nog niets. Balou gedraagt zich (of is slim).</small></div>
+  </div>
+</aside>
+</div>
+
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const vid = $('vid'), cv = $('cv'), ctx = cv.getContext('2d');
+const COOLDOWN = 30000;      // ms tussen twee alarmen
+const NEED_HITS = 2;         // zoveel opeenvolgende keren zien voor alarm
+const INTERVAL = 350;        // ms tussen detecties
+
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem('bw-'+k); return v===null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem('bw-'+k, JSON.stringify(v)); }catch(e){} }
+};
+const today = () => { const d = new Date(); return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(); };
+
+let cfg = {
+  thr: store.get('thr', 55),
+  snd: store.get('snd', true),
+  hook: store.get('hook', ''),
+  facing: store.get('facing', 'user'),
+  zone: store.get('zone', null)
+};
+let model = null, stream = null, running = false, timer = null;
+let hits = 0, lastAlarm = 0, drawing = false, zoneMode = false, dragStart = null, lastDets = [];
+let audio = null, wakeLock = null;
+const shots = [];
+
+// ---------- UI init ----------
+$('thr').value = cfg.thr; $('thrVal').textContent = cfg.thr + '%';
+$('snd').checked = cfg.snd; $('hook').value = cfg.hook;
+$('count').textContent = store.get('count-'+today(), 0);
+showZoneInfo();
+
+$('thr').addEventListener('input', e => { cfg.thr = +e.target.value; $('thrVal').textContent = cfg.thr+'%'; store.set('thr', cfg.thr); });
+$('snd').addEventListener('change', e => { cfg.snd = e.target.checked; store.set('snd', cfg.snd); });
+$('hook').addEventListener('change', e => { cfg.hook = e.target.value.trim(); store.set('hook', cfg.hook); });
+
+function setStatus(txt, cls){ const s = $('status'); s.textContent = txt; s.className = cls || ''; }
+function showZoneInfo(){
+  $('zoneInfo').textContent = cfg.zone ? 'Zone ingesteld: alleen een kat binnen het oranje kader telt.' : 'Geen zone: het hele beeld telt.';
+}
+
+// ---------- camera ----------
+async function startCam(){
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: cfg.facing, width: { ideal: 640 }, height: { ideal: 480 } }
+  });
+  vid.srcObject = stream;
+  await vid.play();
+  await new Promise(r => vid.videoWidth ? r() : vid.onloadedmetadata = r);
+  cv.width = vid.videoWidth; cv.height = vid.videoHeight;
+  $('stage').style.aspectRatio = vid.videoWidth + '/' + vid.videoHeight;
+  $('hint').style.display = 'none';
+}
+
+async function keepAwake(){
+  try{ if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); }catch(e){}
+}
+document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') keepAwake(); });
+
+$('start').addEventListener('click', async () => {
+  if (running){ stop(); return; }
+  unlockAudio();
+  try{
+    setStatus('Camera starten…');
+    await startCam();
+    if (!model){
+      setStatus('Kattenbrein laden… (eenmalig ±10 MB)');
+      model = await cocoSsd.load({ base: 'mobilenet_v2' });
+    }
+    running = true;
+    $('start').textContent = 'Stop';
+    setStatus('Ik let op', 'ok');
+    keepAwake();
+    loop();
+  }catch(err){
+    setStatus('Fout: ' + (err.name === 'NotAllowedError' ? 'geen camera-toestemming' : err.message));
+  }
+});
+
+function stop(){
+  running = false; clearTimeout(timer);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  try{ wakeLock && wakeLock.release(); }catch(e){}
+  $('start').textContent = 'Start';
+  setStatus('Gestopt');
+}
+
+$('flip').addEventListener('click', async () => {
+  cfg.facing = cfg.facing === 'user' ? 'environment' : 'user';
+  store.set('facing', cfg.facing);
+  if (running || stream){ try{ await startCam(); }catch(e){ setStatus('Fout: ' + e.message); } }
+});
+
+// ---------- detectie ----------
+async function loop(){
+  if (!running) return;
+  const t0 = performance.now();
+  try{
+    lastDets = await model.detect(vid, 10, 0.25);
+    evaluate(lastDets);
+    draw();
+  }catch(e){}
+  timer = setTimeout(loop, Math.max(0, INTERVAL - (performance.now() - t0)));
+}
+
+function inZone(b){
+  if (!cfg.zone) return true;
+  const W = cv.width, H = cv.height, z = cfg.zone;
+  const zx = z.x*W, zy = z.y*H, zw = z.w*W, zh = z.h*H;
+  const [x, y, w, h] = b;
+  const ix = Math.max(0, Math.min(x+w, zx+zw) - Math.max(x, zx));
+  const iy = Math.max(0, Math.min(y+h, zy+zh) - Math.max(y, zy));
+  return (ix*iy) / (w*h) >= 0.25;
+}
+
+function evaluate(dets){
+  const cats = dets.filter(d => d.class === 'cat' && d.score*100 >= cfg.thr && inZone(d.bbox));
+  const seen = dets.map(d => naam(d.class) + ' ' + Math.round(d.score*100) + '%');
+  $('seen').textContent = seen.length ? 'Ziet nu: ' + seen.join(' · ') : 'Ziet nu: niets bijzonders';
+  if (cats.length){
+    hits++;
+    if (hits >= NEED_HITS && Date.now() - lastAlarm > COOLDOWN){
+      lastAlarm = Date.now();
+      alarm(cats[0]);
+    }
+  } else {
+    hits = 0;
+    if (Date.now() - lastAlarm > 4000 && running) setStatus('Ik let op', 'ok');
+  }
+}
+
+const NL = { cat:'kat', person:'persoon', dog:'hond', bowl:'kom', cup:'kopje', bottle:'fles', 'dining table':'tafel', chair:'stoel', oven:'oven', sink:'gootsteen', refrigerator:'koelkast', microwave:'magnetron', knife:'mes', spoon:'lepel', banana:'banaan', apple:'appel', potted_plant:'plant', 'potted plant':'plant', 'cell phone':'telefoon', laptop:'laptop', book:'boek', clock:'klok', vase:'vaas', 'teddy bear':'knuffelbeer' };
+const naam = c => NL[c] || c;
+
+// ---------- alarm ----------
+function alarm(cat){
+  const n = store.get('count-'+today(), 0) + 1;
+  store.set('count-'+today(), n);
+  $('count').textContent = n;
+  setStatus('Balou, ERAF!', 'alarm');
+  if (cfg.snd) hiss();
+  snapshot(cat);
+  if (cfg.hook) sendHook({ event: 'balou_aanrecht', score: Math.round(cat.score*100), count: n });
+}
+
+function snapshot(cat){
+  const c = document.createElement('canvas');
+  c.width = 320; c.height = Math.round(320 * vid.videoHeight / vid.videoWidth);
+  c.getContext('2d').drawImage(vid, 0, 0, c.width, c.height);
+  const d = new Date();
+  shots.unshift({ src: c.toDataURL('image/jpeg', 0.7), t: d.toLocaleTimeString('nl-NL', { hour:'2-digit', minute:'2-digit' }), s: Math.round(cat.score*100) });
+  shots.length = Math.min(shots.length, 6);
+  $('shots').innerHTML = shots.map(s => '<figure><img src="' + s.src + '" alt="Betrapt"><figcaption>' + s.t + ' · ' + s.s + '%</figcaption></figure>').join('');
+}
+
+function sendHook(data){
+  // no-cors + form-data: werkt cross-origin naar HA zonder CORS-gedoe
+  return fetch(cfg.hook, { method: 'POST', mode: 'no-cors', body: new URLSearchParams(data) });
+}
+$('testHook').addEventListener('click', async () => {
+  cfg.hook = $('hook').value.trim(); store.set('hook', cfg.hook);
+  if (!cfg.hook){ $('hookInfo').textContent = 'Vul eerst een URL in.'; return; }
+  try{ await sendHook({ event: 'balou_test', score: 0, count: 0 }); $('hookInfo').textContent = 'Verstuurd. Kijk in HA of de automatisering afging.'; }
+  catch(e){ $('hookInfo').textContent = 'Versturen mislukt: ' + e.message; }
+});
+
+// ---------- geluid ----------
+function unlockAudio(){
+  try{ if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); }catch(e){}
+}
+function hiss(){
+  if (!audio) return;
+  const len = audio.sampleRate * 0.9, buf = audio.createBuffer(1, len, audio.sampleRate), ch = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) ch[i] = Math.random()*2 - 1;
+  const src = audio.createBufferSource(); src.buffer = buf;
+  const f = audio.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 4500; f.Q.value = 0.8;
+  const g = audio.createGain(), t = audio.currentTime;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t+0.05); g.gain.linearRampToValueAtTime(0.7, t+0.6); g.gain.linearRampToValueAtTime(0, t+0.9);
+  src.connect(f).connect(g).connect(audio.destination); src.start();
+}
+
+// ---------- tekenen ----------
+function draw(){
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const lw = Math.max(2, cv.width/200);
+  if (cfg.zone){
+    const z = cfg.zone;
+    ctx.setLineDash([lw*4, lw*3]); ctx.lineWidth = lw; ctx.strokeStyle = '#ff6b2c';
+    ctx.strokeRect(z.x*cv.width, z.y*cv.height, z.w*cv.width, z.h*cv.height);
+    ctx.setLineDash([]);
+  }
+  ctx.font = 'bold ' + Math.round(cv.width/32) + 'px -apple-system,system-ui,sans-serif';
+  for (const d of lastDets){
+    const [x, y, w, h] = d.bbox, isCat = d.class === 'cat';
+    ctx.lineWidth = isCat ? lw*1.5 : lw*0.6;
+    ctx.strokeStyle = isCat ? '#ff6b2c' : 'rgba(255,255,255,.45)';
+    ctx.strokeRect(x, y, w, h);
+    const label = naam(d.class) + ' ' + Math.round(d.score*100) + '%';
+    const tw = ctx.measureText(label).width + 10, th = cv.width/26;
+    ctx.fillStyle = isCat ? '#ff6b2c' : 'rgba(0,0,0,.6)';
+    ctx.fillRect(x, Math.max(0, y - th), tw, th);
+    ctx.fillStyle = isCat ? '#141414' : '#fff';
+    ctx.fillText(label, x + 5, Math.max(th*0.78, y - th*0.22));
+  }
+}
+
+// ---------- zone tekenen ----------
+$('zoneBtn').addEventListener('click', () => {
+  if (!stream){ $('zoneInfo').textContent = 'Start eerst de camera.'; return; }
+  zoneMode = !zoneMode;
+  $('zoneBtn').classList.toggle('on', zoneMode);
+  $('zoneInfo').textContent = zoneMode ? 'Sleep met je vinger een kader over het aanrecht.' : (showZoneInfo(), $('zoneInfo').textContent);
+});
+$('zoneClr').addEventListener('click', () => { cfg.zone = null; store.set('zone', null); showZoneInfo(); draw(); });
+
+function pt(e){
+  const r = cv.getBoundingClientRect();
+  // video staat in 'contain' — reken om naar het echte beeldvlak
+  const scale = Math.min(r.width / cv.width, r.height / cv.height);
+  const ox = (r.width - cv.width*scale)/2, oy = (r.height - cv.height*scale)/2;
+  const x = (e.clientX - r.left - ox) / (cv.width*scale), y = (e.clientY - r.top - oy) / (cv.height*scale);
+  return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+}
+cv.addEventListener('pointerdown', e => { if (!zoneMode) return; drawing = true; dragStart = pt(e); cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  const p = pt(e);
+  cfg.zone = { x: Math.min(p.x, dragStart.x), y: Math.min(p.y, dragStart.y), w: Math.abs(p.x - dragStart.x), h: Math.abs(p.y - dragStart.y) };
+  draw();
+});
+cv.addEventListener('pointerup', () => {
+  if (!drawing) return;
+  drawing = false; zoneMode = false; $('zoneBtn').classList.remove('on');
+  if (cfg.zone && (cfg.zone.w < 0.05 || cfg.zone.h < 0.05)) cfg.zone = null;
+  store.set('zone', cfg.zone); showZoneInfo(); draw();
+});
+}
+</script>
+</body>
+</html>
